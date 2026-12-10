@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  User LaunchAgent for the Frame photo service.
+  Replace every REPLACE_HOME with the Mac mini home directory, for example
+  /Users/nate. Do not put the bearer token in this file. The process reads it
+  from ~/.config/photo-frame/token, which must be mode 0600.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.winn.photo-frame</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>REPLACE_HOME/photo-frame/.venv/bin/python</string>
+		<string>-m</string>
+		<string>photo_frame</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>REPLACE_HOME/photo-frame</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>REPLACE_HOME/Library/Logs/photo-frame.log</string>
+	<key>StandardErrorPath</key>
+	<string>REPLACE_HOME/Library/Logs/photo-frame.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PHOTO_FRAME_PORT</key>
+		<string>8787</string>
+	</dict>
+</dict>
+</plist>
