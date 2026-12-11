@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-BASE = os.environ.get("PHOTO_FRAME_URL", "https://ledger.tail528611.ts.net:8443").rstrip("/")
+BASE = os.environ.get("PHOTO_FRAME_URL", "https://winn-mac-mini.tail528611.ts.net:8443").rstrip("/")
 TOKEN_FILE = Path(os.environ.get("PHOTO_FRAME_TOKEN_FILE", "/config/.photo_frame_token"))
 DEST = Path(os.environ.get("PHOTO_FRAME_DEST", "/media/frame"))
 
