@@ -1,0 +1,22 @@
+[
+  {
+    "month": 3,
+    "day": 14,
+    "emoji": "🎂",
+    "label": "Birthday {year}"
+  },
+  {
+    "month": 9,
+    "day": 3,
+    "emoji": "🎂",
+    "label": "{ordinal} Birthday",
+    "start_year": 2016
+  },
+  {
+    "month": 8,
+    "day": 20,
+    "emoji": "💍",
+    "label": "{ordinal} Anniversary",
+    "start_year": 2011
+  }
+]

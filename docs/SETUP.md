@@ -33,6 +33,7 @@ Defaults, if you do not set the variables:
 | `PHOTO_FRAME_ORIGINALS_DIR` | `~/Pictures/TV Photos` |
 | `PHOTO_FRAME_CACHE_DIR` | `~/Library/Caches/frame-photos` |
 | `PHOTO_FRAME_FONT` | bundled Outfit Medium |
+| `PHOTO_FRAME_DATES_FILE` | `~/.config/photo-frame/dates.json` |
 | `PHOTO_FRAME_MAX_BYTES` | 50 MB |
 | `PHOTO_FRAME_RESCAN_INTERVAL` | `3600` seconds (`0` disables the timer) |
 
@@ -180,8 +181,62 @@ A raw POST with `X-Filename` or `?description=` also works from `curl`. Multipar
 - Date and GPS: `Nov 19, 2026 · Flower Mound, TX` (US state abbreviation, or `City, Country` outside the US)
 - Date and no GPS, or GPS that cannot be looked up: `Nov 19, 2026`
 - No `DateTimeOriginal`: no caption
+- A US holiday: `🦃 Thanksgiving 2026 · Flower Mound, TX`
+- A personal date: `🎂 13th Birthday · Flower Mound, TX`
 
-The line is Outfit Medium, 60px, 100px from the left, baseline 80px above the bottom, with a soft shadow behind the letters only.
+The line is Outfit Medium, 60px, 100px from the left, baseline 80px above the bottom, with a soft shadow behind the letters only. A leading emoji is drawn from Apple Color Emoji at that same height, 16px to the left of the Outfit text, with the same shadow. If that font is not installed, the words still render.
+
+### Holidays
+
+These eleven days replace the plain date. St. Patrick's Day and Halloween are not included.
+
+- January 1, New Year's Day
+- February 14, Valentine's Day
+- Easter Sunday
+- Mother's Day, the second Sunday in May
+- Memorial Day, the last Monday in May
+- Father's Day, the third Sunday in June
+- July 4
+- Thanksgiving, the fourth Thursday in November
+- December 24, Christmas Eve
+- December 25, Christmas
+- December 31, New Year's Eve
+
+### Personal dates
+
+Copy the example and edit it on the Mac. Real names and dates stay in that file. Do not commit them.
+
+```sh
+mkdir -p ~/.config/photo-frame
+cp dates.example.json ~/.config/photo-frame/dates.json
+```
+
+`PHOTO_FRAME_DATES_FILE` overrides the path. A missing file is fine: the built-in holidays still apply.
+
+Each entry has `month` (1–12), `day` (1–31), `emoji`, and `label`. `start_year` is optional. The label may include:
+
+- `{year}`, the year the photo was taken
+- `{age}`, `year - start_year`
+- `{ordinal}`, that age as `1st`, `2nd`, `3rd`, `11th`, `21st`
+
+If `start_year` is set and the photo is from that year or earlier, the caption stays the plain date, so it never says `0th`. A personal date wins when it shares a day with a holiday. The first matching entry in the file wins.
+
+The next rescan re-renders a photo when `dates.json` is newer than the cached JPEG. To refresh every cached JPEG without touching the originals:
+
+```sh
+curl -fsS -X POST -H "Authorization: Bearer $(cat ~/.config/photo-frame/token)" \
+  http://127.0.0.1:8787/api/rebuild
+```
+
+## Web gallery
+
+Open `http://127.0.0.1:8787/` on the mini, or the same host over the tailnet. The page asks for the token and stores an HttpOnly session cookie for 180 days. Sign out clears it. The cookie is `Secure` when the request is HTTPS or `X-Forwarded-Proto` is `https` (Tailscale serve).
+
+The shortcut and Home Assistant keep sending `Authorization: Bearer`. They do not use the cookie. Upload, `GET /photos/<name>`, the gallery list, delete, and rebuild accept either the bearer token or the cookie.
+
+The page is a dark grid of the rendered photos, with the caption under each one. Upload JPG, HEIC, or PNG files from the button or by dropping them on the page. A PNG is converted to JPEG in the browser before it is stored. Open a photo to zoom, or delete it. Delete removes the original and the render.
+
+`GET /api/photos` returns the gallery list, newest capture date first. `DELETE /api/photos/<filename>` removes one photo. `POST /api/login` takes `{"token": "..."}`. `POST /api/logout` clears the cookie.
 
 ## Tests
 
@@ -196,3 +251,4 @@ The line is Outfit Medium, 60px, 100px from the left, baseline 80px above the bo
 - `401`: the shortcut, `/config/.photo_frame_token`, and `~/.config/photo-frame/token` do not match, or the Mac file is not mode `0600` and the service refused to start.
 - Upload returns `400`: the body was not a JPEG, MPO, or HEIC/HEIF, or it was empty.
 - The TV never shows a new photo: run the automation once by hand, and confirm `/media/frame` contains the JPEG. Art Director's folder filter must be that directory, with the matte off.
+- Captions are stale after a dates edit: `POST /api/rebuild`, or wait for the next rescan.

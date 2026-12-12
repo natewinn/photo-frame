@@ -127,6 +127,54 @@ def test_four_k_caption_is_bottom_left_text_only(tmp_path):
         assert not exif.get_ifd(0x8825)
 
 
+def test_missing_color_emoji_falls_back_to_the_outfit_line(monkeypatch):
+    monkeypatch.setattr("photo_frame.imaging.emoji_image", lambda *_args, **_kwargs: None)
+    base = Image.new("RGB", (900, 320), (0, 0, 0))
+    font = load_font(60, None)
+    from photo_frame.imaging import draw_caption
+
+    fallback = draw_caption(base, "🎉 Thanksgiving 2026", font)
+    plain = draw_caption(base, "Thanksgiving 2026", font)
+    assert fallback.tobytes() == plain.tobytes()
+
+
+def test_emoji_sits_left_of_the_outfit_text(monkeypatch):
+    from photo_frame.imaging import EMOJI_GAP, MARGIN_LEFT, draw_caption
+
+    glyph = Image.new("RGBA", (60, 60), (255, 0, 0, 255))
+    monkeypatch.setattr("photo_frame.imaging.emoji_image", lambda *_args, **_kwargs: glyph)
+    base = Image.new("RGB", (900, 320), (0, 0, 0))
+    font = load_font(60, None)
+    framed = draw_caption(base, "🎉 Hello", font)
+    red = _bbox(framed, lambda pixel: pixel[0] > 250 and pixel[1] < 15 and pixel[2] < 15)
+    white = _bbox(framed, lambda pixel: pixel[0] > 245 and pixel[1] > 245 and pixel[2] > 245)
+    assert red is not None and white is not None
+    assert red[0] == MARGIN_LEFT
+    gap = white[0] - red[2]
+    assert EMOJI_GAP - 4 <= gap <= EMOJI_GAP + 8
+    red_mid = (red[1] + red[3]) / 2
+    white_mid = (white[1] + white[3]) / 2
+    assert abs(red_mid - white_mid) <= 4
+
+
+def test_emoji_image_is_none_without_the_apple_font(tmp_path, monkeypatch):
+    from photo_frame.imaging import emoji_image
+
+    monkeypatch.setattr("photo_frame.imaging.APPLE_EMOJI", tmp_path / "missing.ttc")
+    assert emoji_image("🎉", 60) is None
+    bad = tmp_path / "Apple Color Emoji.ttc"
+    bad.write_bytes(b"not a font")
+    monkeypatch.setattr("photo_frame.imaging.APPLE_EMOJI", bad)
+    assert emoji_image("🎉", 60) is None
+
+
+def test_emoji_scales_to_the_caption_height():
+    from photo_frame.imaging import scale_emoji
+
+    scaled = scale_emoji(Image.new("RGBA", (96, 80), (255, 0, 0, 255)), 60)
+    assert scaled.size == (72, 60)
+
+
 def test_four_k_without_caption_does_not_paint_text(tmp_path):
     src = tmp_path / "dark.jpg"
     Image.new("RGB", (80, 48), (20, 30, 40)).save(src, "JPEG", quality=95)
@@ -139,6 +187,22 @@ def test_four_k_without_caption_does_not_paint_text(tmp_path):
 
 def _close(left, right, tolerance=40):
     return all(abs(a - b) <= tolerance for a, b in zip(left, right))
+
+
+def _bbox(image, predicate):
+    found = None
+    width, height = image.size
+    for y in range(height):
+        for x in range(width):
+            if predicate(image.getpixel((x, y))):
+                if found is None:
+                    found = [x, y, x + 1, y + 1]
+                else:
+                    found[0] = min(found[0], x)
+                    found[1] = min(found[1], y)
+                    found[2] = max(found[2], x + 1)
+                    found[3] = max(found[3], y + 1)
+    return tuple(found) if found else None
 
 
 def _has_white(image, bbox):
