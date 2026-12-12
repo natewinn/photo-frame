@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import logging
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -24,6 +25,12 @@ ALLOWED_FORMATS = {"JPEG", "MPO", "HEIF", "HEIC"}
 BUNDLED_FONT = Path(__file__).resolve().parent / "fonts" / "Outfit-Variable.ttf"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _SHADOW_GAIN = [int(value * 0.8) for value in range(256)]
+_EMOJI_INK = [value * 200 // 255 for value in range(256)]
+EMOJI_GAP = 16
+APPLE_EMOJI = Path("/System/Library/Fonts/Apple Color Emoji.ttc")
+EMOJI_STRIKES = (96, 64, 48, 160)
+_emoji_font_lock = threading.Lock()
+_emoji_font_cache: tuple[str, list] | None = None
 _FALLBACK_FONTS = (
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
     Path("/System/Library/Fonts/Supplemental/Arial.ttf"),
@@ -132,7 +139,59 @@ def draw_caption(base: Image.Image, text: str, font) -> Image.Image:
     Layout of the approved 4K sample: 60px type, 100px from the left, baseline
     80px above the bottom. Two blurred copies of the letters (a tight edge and
     a wider halo) sit behind the text. The rest of the photo is unchanged.
+
+    A leading emoji is drawn from Apple Color Emoji, scaled to the Outfit
+    size, 16px left of the words. Hosts without that font still get the words.
     """
+    if not text:
+        return base
+    emoji, rest = split_leading_emoji(text)
+    if emoji:
+        try:
+            glyph = emoji_image(emoji, _font_px(font))
+        except Exception:
+            log.warning("emoji caption glyph failed")
+            glyph = None
+        if glyph is not None:
+            return _draw_emoji_caption(base, rest, font, glyph)
+        text = rest
+    return _draw_text(base, text, font)
+
+
+def split_leading_emoji(text: str) -> tuple[str, str]:
+    """Return (emoji, rest) when text starts with an emoji and a space."""
+    if not text or text[0].isascii():
+        return "", text
+    emoji, sep, rest = text.partition(" ")
+    if not sep or not rest:
+        return "", text
+    return emoji, rest
+
+
+def emoji_image(emoji: str, height: int) -> Image.Image | None:
+    """Rasterize one emoji at a caption height, or None when the font is missing.
+
+    Apple Color Emoji only draws at its embedded bitmap strikes. Try those
+    sizes, crop to the painted pixels, then scale with Lanczos.
+    """
+    if height < 1 or not emoji or not APPLE_EMOJI.is_file():
+        return None
+    for font in _emoji_fonts():
+        painted = _paint_emoji(font, emoji)
+        if painted is not None:
+            return scale_emoji(painted, height)
+    return None
+
+
+def scale_emoji(image: Image.Image, height: int) -> Image.Image:
+    """Resize an emoji bitmap so its height matches the Outfit caption."""
+    if image.height == height:
+        return image
+    width = max(1, int(round(image.width * (float(height) / float(image.height)))))
+    return image.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _draw_text(base: Image.Image, text: str, font) -> Image.Image:
     if not text:
         return base
     width, height = base.size
@@ -155,6 +214,109 @@ def draw_caption(base: Image.Image, text: str, font) -> Image.Image:
     out = base.copy()
     out.paste(framed, (0, top))
     return out
+
+
+def _draw_emoji_caption(base: Image.Image, text: str, font, emoji: Image.Image) -> Image.Image:
+    width, height = base.size
+    ascent, descent = font.getmetrics()
+    baseline = height - MARGIN_BOTTOM
+    try:
+        ink = font.getbbox(text, anchor="ls")
+    except Exception:
+        ink = (0, -ascent, 0, descent)
+    emoji_x = MARGIN_LEFT
+    text_x = emoji_x + emoji.width + EMOJI_GAP - int(round(ink[0]))
+    if text_x < emoji_x + emoji.width + 4:
+        text_x = emoji_x + emoji.width + 4
+    emoji_y = int(round(baseline + (ink[1] + ink[3]) / 2.0 - emoji.height / 2.0))
+
+    pad = 96
+    top = max(0, min(baseline + ink[1], emoji_y) - pad)
+    bottom = min(height, max(baseline + ink[3], emoji_y + emoji.height) + pad)
+    if bottom <= top:
+        return base
+    band = base.crop((0, top, width, bottom))
+    text_pos = (text_x, baseline - top)
+
+    shadow = Image.new("L", band.size, 0)
+    ImageDraw.Draw(shadow).text((text_pos[0], text_pos[1] + 2), text, font=font, fill=200, anchor="ls")
+    alpha = emoji.getchannel("A") if "A" in emoji.getbands() else Image.new("L", emoji.size, 255)
+    shadow.paste(alpha.point(_EMOJI_INK), (emoji_x, emoji_y - top + 2), alpha)
+    tight = shadow.filter(ImageFilter.GaussianBlur(6))
+    wide = shadow.filter(ImageFilter.GaussianBlur(20)).point(_SHADOW_GAIN)
+    shadow = ImageChops.lighter(tight, wide)
+    framed = Image.composite(Image.new("RGB", band.size, (0, 0, 0)), band, shadow)
+    ImageDraw.Draw(framed).text(text_pos, text, font=font, fill=(255, 255, 255), anchor="ls")
+    framed.paste(emoji, (emoji_x, emoji_y - top), emoji)
+
+    out = base.copy()
+    out.paste(framed, (0, top))
+    return out
+
+
+def _font_px(font) -> int:
+    size = getattr(font, "size", None)
+    if isinstance(size, int) and size > 0:
+        return size
+    return FONT_PX
+
+
+def _emoji_fonts() -> list:
+    global _emoji_font_cache
+    path = str(APPLE_EMOJI)
+    with _emoji_font_lock:
+        if _emoji_font_cache is not None and _emoji_font_cache[0] == path:
+            return _emoji_font_cache[1]
+        fonts = _load_emoji_fonts(path) if APPLE_EMOJI.is_file() else []
+        if APPLE_EMOJI.is_file() and not fonts:
+            log.warning("could not load a color emoji strike from %s", path)
+        _emoji_font_cache = (path, fonts)
+        return fonts
+
+
+def _load_emoji_fonts(path: str) -> list:
+    fonts = []
+    seen = set()
+    for size in EMOJI_STRIKES:
+        for engine in _layout_engines():
+            try:
+                kwargs = {"layout_engine": engine} if engine is not None else {}
+                font = ImageFont.truetype(path, size, **kwargs)
+            except (OSError, ValueError):
+                continue
+            key = (size, None if engine is None else str(engine))
+            if key in seen:
+                continue
+            seen.add(key)
+            fonts.append(font)
+    return fonts
+
+
+def _layout_engines() -> list:
+    layout = getattr(ImageFont, "Layout", None)
+    if layout is None:
+        return [None]
+    engines = []
+    for name in ("RAQM", "BASIC"):
+        engine = getattr(layout, name, None)
+        if engine is not None:
+            engines.append(engine)
+    return engines or [None]
+
+
+def _paint_emoji(font, emoji: str) -> Image.Image | None:
+    strike = getattr(font, "size", 64) or 64
+    strike = int(strike)
+    canvas_px = max(strike * 4, 64)
+    image = Image.new("RGBA", (canvas_px, canvas_px), (0, 0, 0, 0))
+    try:
+        ImageDraw.Draw(image).text((strike, strike), emoji, font=font, embedded_color=True)
+    except Exception:
+        return None
+    bbox = image.getchannel("A").getbbox()
+    if not bbox:
+        return None
+    return image.crop(bbox)
 
 
 def load_font(size: int, font_path: Path | None):

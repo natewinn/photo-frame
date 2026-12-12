@@ -9,6 +9,7 @@ import os
 import re
 import threading
 import unicodedata
+import urllib.parse
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,8 @@ from photo_frame.config import Config
 from photo_frame.errors import BadRequest, PayloadTooLarge
 from photo_frame.files import atomic_write
 from photo_frame.geocode import Geocoder
-from photo_frame.imaging import FRAME_SIZE, InvalidImage, caption_for, inspect_image, render_frame
+from photo_frame.imaging import FRAME_SIZE, InvalidImage, inspect_image, render_frame
+from photo_frame.occasions import CAPTION_VERSION, Occasions
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +79,7 @@ class Library:
         self._lock = threading.Lock()
         self._ensure_dirs()
         self.geocoder = geocoder or Geocoder(config.cache_dir / "geocode-cache.json")
+        self.occasions = Occasions(config.dates_file)
 
     def ingest_bytes(self, data: bytes, *, filename: str | None, description: str | None) -> dict:
         """Store original bytes unchanged, render a captioned JPEG, and name the file."""
@@ -101,13 +104,19 @@ class Library:
             stem = f"{when.isoformat()}_{self._slug(description, place, filename)}"
             final = allocate_name(self.config.originals_dir, stem, extension_for(filename, capture.fmt))
             os.replace(tmp, final)
-            caption = caption_for(capture.taken, place.label() if place else None)
-            rendered = self._write_render(final, caption)
+            location = place.label() if place else ""
+            caption = self.occasions.caption(capture.taken, location or None)
+            rendered = self._write_render(final, caption, capture.taken, location)
             log.info("stored %s caption %r", final.name, caption)
             return {"filename": final.name, "caption": caption, "rendered": rendered.name}
 
-    def reconcile(self) -> dict:
-        """Render anything new or updated, and delete renders whose original is gone."""
+    def reconcile(self, force: bool = False) -> dict:
+        """Render anything new or updated, and delete renders whose original is gone.
+
+        `force` re-renders every original. The original files are not modified.
+        A newer dates file, or a caption-logic version bump, also invalidates
+        the cache on a normal rescan.
+        """
         with self._lock:
             self._ensure_dirs()
             self._cleanup_parts()
@@ -121,7 +130,7 @@ class Library:
                     continue
                 seen.add(src.stem)
                 dest = self.config.cache_dir / f"{src.stem}.jpg"
-                if self._current(src, dest, self._meta_path(src.stem)):
+                if not force and self._current(src, dest, self._meta_path(src.stem)):
                     kept += 1
                     continue
                 try:
@@ -171,6 +180,56 @@ class Library:
                 )
             return items
 
+    def rebuild(self) -> dict:
+        """Re-render every cached photo. Original files are not modified."""
+        return self.reconcile(force=True)
+
+    def list_photos(self) -> list[dict]:
+        """Gallery rows, newest capture date first. Undated photos sort last."""
+        with self._lock:
+            if not self.config.cache_dir.is_dir():
+                return []
+            rows = []
+            for jpg in self.config.cache_dir.glob("*.jpg"):
+                if not jpg.is_file() or jpg.is_symlink():
+                    continue
+                meta = self._read_meta(jpg.stem)
+                stat = jpg.stat()
+                taken = meta.get("taken") if isinstance(meta.get("taken"), str) else ""
+                location = meta.get("location") if isinstance(meta.get("location"), str) else ""
+                caption = meta.get("caption") if isinstance(meta.get("caption"), str) else ""
+                rows.append(
+                    {
+                        "filename": jpg.name,
+                        "render_url": "/photos/"
+                        + urllib.parse.quote(jpg.name)
+                        + "?v="
+                        + str(int(stat.st_mtime)),
+                        "caption": caption,
+                        "date": taken,
+                        "location": location,
+                        "size_bytes": stat.st_size,
+                        "_mtime": stat.st_mtime,
+                    }
+                )
+            rows.sort(
+                key=lambda row: (row["date"] != "", row["date"], row["_mtime"], row["filename"]),
+                reverse=True,
+            )
+            for row in rows:
+                del row["_mtime"]
+            return rows
+
+    def delete_photo(self, name: str) -> str:
+        """Delete one rendered JPEG, its meta, and the original it came from."""
+        with self._lock:
+            path = self.photo_path(name)
+            original = self._read_meta(path.stem).get("original") or ""
+            self._unlink_named(self.config.originals_dir, original if isinstance(original, str) else "")
+            path.unlink(missing_ok=True)
+            self._meta_path(path.stem).unlink(missing_ok=True)
+            return path.name
+
     def photo_bytes(self, name: str) -> bytes:
         path = self.photo_path(name)
         try:
@@ -192,18 +251,23 @@ class Library:
     def _render_source(self, src: Path) -> None:
         capture = inspect_image(src)
         place = self._lookup_place(capture, for_slug=False)
-        caption = caption_for(capture.taken, place.label() if place else None)
-        self._write_render(src, caption)
+        location = place.label() if place else ""
+        caption = self.occasions.caption(capture.taken, location or None)
+        self._write_render(src, caption, capture.taken, location)
 
-    def _write_render(self, src: Path, caption: str) -> Path:
+    def _write_render(self, src: Path, caption: str, taken: datetime | None, location: str) -> Path:
         dest = self.config.cache_dir / f"{src.stem}.jpg"
         render_frame(src, dest, caption, self.config.font_path, self.frame_size)
         stat = src.stat()
         payload = {
             "original": src.name,
             "caption": caption,
+            "taken": taken.date().isoformat() if taken else "",
+            "location": location or "",
             "original_mtime_ns": stat.st_mtime_ns,
             "original_size": stat.st_size,
+            "dates_mtime_ns": self.occasions.mtime_ns(),
+            "caption_version": CAPTION_VERSION,
         }
         atomic_write(self._meta_path(src.stem), json.dumps(payload).encode("utf-8"))
         return dest
@@ -236,6 +300,8 @@ class Library:
             data.get("original") == src.name
             and data.get("original_mtime_ns") == stat.st_mtime_ns
             and data.get("original_size") == stat.st_size
+            and data.get("dates_mtime_ns") == self.occasions.mtime_ns()
+            and data.get("caption_version") == CAPTION_VERSION
         )
 
     def _list_originals(self) -> list[Path]:
@@ -250,6 +316,23 @@ class Library:
     def _cleanup_parts(self) -> None:
         for path in self.config.originals_dir.glob(".upload-*.part"):
             path.unlink(missing_ok=True)
+
+    def _read_meta(self, stem: str) -> dict:
+        path = self._meta_path(stem)
+        if not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _unlink_named(self, root: Path, name: str) -> None:
+        if not name or Path(name).name != name or name in {".", ".."}:
+            return
+        path = root / name
+        if path.is_symlink() or path.is_file():
+            path.unlink()
 
     def _meta_path(self, stem: str) -> Path:
         return self.config.cache_dir / f"{stem}.meta.json"

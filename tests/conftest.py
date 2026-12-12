@@ -106,7 +106,15 @@ def mpo_bytes() -> bytes:
 
 
 @contextmanager
-def serve(tmp_path: Path, *, max_bytes=50 * 1024 * 1024, frame_size=(320, 180), transport=None, today=None):
+def serve(
+    tmp_path: Path,
+    *,
+    max_bytes=50 * 1024 * 1024,
+    frame_size=(320, 180),
+    transport=None,
+    today=None,
+    dates_file=None,
+):
     tmp_path = Path(tmp_path)
     tmp_path.mkdir(parents=True, exist_ok=True)
     token = "test-token"
@@ -115,12 +123,14 @@ def serve(tmp_path: Path, *, max_bytes=50 * 1024 * 1024, frame_size=(320, 180), 
     token_file.chmod(0o600)
     originals = tmp_path / "originals"
     cache = tmp_path / "cache"
+    dates = Path(dates_file) if dates_file is not None else tmp_path / "dates.json"
     config = Config(
         port=0,
         token=token,
         token_file=token_file,
         originals_dir=originals,
         cache_dir=cache,
+        dates_file=dates,
         font_path=None,
         max_bytes=max_bytes,
         rescan_interval=0,
@@ -146,6 +156,7 @@ def serve(tmp_path: Path, *, max_bytes=50 * 1024 * 1024, frame_size=(320, 180), 
         library=library,
         originals=originals,
         cache=cache,
+        dates_file=dates,
         server=server,
         host=server.server_address[0],
     )

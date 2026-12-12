@@ -22,6 +22,7 @@ class Config:
     token_file: Path
     originals_dir: Path
     cache_dir: Path
+    dates_file: Path
     font_path: Path | None
     max_bytes: int
     rescan_interval: float
@@ -39,12 +40,16 @@ class Config:
             token_file = Path(os.path.expanduser(env["PHOTO_FRAME_TOKEN_FILE"]))
         font_raw = env.get("PHOTO_FRAME_FONT")
         font_path = Path(os.path.expanduser(font_raw)) if font_raw else None
+        dates_file = default_dates_path(root)
+        if "PHOTO_FRAME_DATES_FILE" in env:
+            dates_file = Path(os.path.expanduser(env["PHOTO_FRAME_DATES_FILE"]))
         return cls(
             port=_port(env.get("PHOTO_FRAME_PORT", str(DEFAULT_PORT))),
             token=read_token(token_file),
             token_file=token_file,
             originals_dir=originals,
             cache_dir=cache,
+            dates_file=dates_file,
             font_path=font_path,
             max_bytes=_positive_int(env.get("PHOTO_FRAME_MAX_BYTES", str(DEFAULT_MAX_BYTES)), "PHOTO_FRAME_MAX_BYTES"),
             rescan_interval=_non_negative_float(
@@ -60,6 +65,11 @@ def default_paths(home: Path) -> tuple[Path, Path, Path]:
     cache = home / "Library" / "Caches" / "frame-photos"
     token_file = home / ".config" / "photo-frame" / "token"
     return originals, cache, token_file
+
+
+def default_dates_path(home: Path) -> Path:
+    """Optional personal-dates file. Missing is fine."""
+    return Path(home) / ".config" / "photo-frame" / "dates.json"
 
 
 def read_token(path: Path) -> str:

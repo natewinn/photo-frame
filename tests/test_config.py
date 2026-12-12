@@ -26,6 +26,7 @@ def test_from_env_reads_a_private_token_and_defaults(tmp_path):
     assert config.originals_dir == tmp_path / "Pictures" / "TV Photos"
     assert config.cache_dir == tmp_path / "Library" / "Caches" / "frame-photos"
     assert config.font_path is None
+    assert config.dates_file == tmp_path / ".config" / "photo-frame" / "dates.json"
 
 
 def test_token_file_must_not_be_group_readable(tmp_path):
@@ -82,6 +83,7 @@ def test_env_overrides(tmp_path):
             "PHOTO_FRAME_MAX_BYTES": "1024",
             "PHOTO_FRAME_RESCAN_INTERVAL": "0",
             "PHOTO_FRAME_FONT": str(tmp_path / "Outfit.ttf"),
+            "PHOTO_FRAME_DATES_FILE": str(tmp_path / "dates.json"),
         },
         home=tmp_path,
     )
@@ -91,6 +93,7 @@ def test_env_overrides(tmp_path):
     assert config.max_bytes == 1024
     assert config.rescan_interval == 0
     assert config.font_path == tmp_path / "Outfit.ttf"
+    assert config.dates_file == tmp_path / "dates.json"
 
 
 def test_main_rejects_arguments_so_the_token_cannot_be_passed():
