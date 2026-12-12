@@ -62,7 +62,7 @@ curl -fsS -H "Authorization: Bearer $(cat ~/.config/photo-frame/token)" \
   http://127.0.0.1:8787/manifest.json
 ```
 
-From a phone on the tailnet, `https://ledger.tail528611.ts.net:8443/healthz` should return `{"ok": true}`.
+From a phone on the tailnet, `https://winn-mac-mini.tail528611.ts.net:8443/healthz` should return `{"ok": true}`.
 
 After a code change:
 
@@ -119,7 +119,7 @@ shell_command:
   sync_frame_photos: PHOTO_FRAME_DEST=/media/frame /config/photo-frame/sync_frame_photos.sh
 ```
 
-`PHOTO_FRAME_URL` defaults to `https://ledger.tail528611.ts.net:8443`. `PHOTO_FRAME_TOKEN_FILE` defaults to `/config/.photo_frame_token`.
+`PHOTO_FRAME_URL` defaults to `https://winn-mac-mini.tail528611.ts.net:8443`. `PHOTO_FRAME_TOKEN_FILE` defaults to `/config/.photo_frame_token`.
 
 ### Samsung Frame Art Director
 
@@ -155,7 +155,7 @@ Both phones need the Tailscale app connected to the tailnet. The shortcut posts 
 1. Open Shortcuts and tap **+**. Name it **Send to Frame**.
 2. Open the shortcut details and turn on **Show in Share Sheet**. Set the share types to **Images**.
 3. Add **Get Contents of URL** and set:
-   - URL: `https://ledger.tail528611.ts.net:8443/upload`
+   - URL: `https://winn-mac-mini.tail528611.ts.net:8443/upload`
    - Method: **POST**
    - Request Body: **File**
    - File: **Shortcut Input**
@@ -167,7 +167,7 @@ Both phones need the Tailscale app connected to the tailnet. The shortcut posts 
 Optional place name in the filename (the on-screen caption still comes from the date and GPS):
 
 - Add **Ask for Input** (Text) at the top, prompt `Description`.
-- Change the URL to `https://ledger.tail528611.ts.net:8443/upload?description=` and append the input, URL-encoded.
+- Change the URL to `https://winn-mac-mini.tail528611.ts.net:8443/upload?description=` and append the input, URL-encoded.
 
 Share a photo from Photos → **Send to Frame**. The service answers with the saved name, the caption, and the rendered filename.
 
