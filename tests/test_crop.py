@@ -9,12 +9,14 @@ import pytest
 from PIL import Image
 
 from photo_frame.imaging import (
+    FACE_MIN_FRAC,
     FACE_PAD_BOTTOM,
     FACE_PAD_SIDE,
     FACE_PAD_TOP,
     cover_16x9,
     crop_start,
     detect_faces,
+    significant_faces,
 )
 
 
@@ -42,11 +44,12 @@ def test_face_near_the_top_moves_the_window_up():
 
 
 def test_faces_at_both_extremes_stay_inside_the_window():
-    # Unpadded union is 200..2450 (height 2250), which fits the window.
-    spans = [(200, 150), (2300, 150)]
+    # Neither padded box is fully inside the center crop (375..2625), so the
+    # union logic still tries to keep both. Unpadded union is 400..2600.
+    spans = [(400, 100), (2500, 100)]
     top = crop_start(_HEIGHT, _WINDOW, spans, FACE_PAD_TOP, FACE_PAD_BOTTOM)
-    assert top <= 200
-    assert top + _WINDOW >= 2450
+    assert top <= 400
+    assert top + _WINDOW >= 2600
 
 
 def test_no_faces_falls_back_to_the_center():
@@ -122,6 +125,71 @@ def test_detector_falls_back_when_cv2_is_missing(monkeypatch):
     assert top[0] < 80
     assert bottom[0] < 80
     imaging._face_detector = None
+
+
+def _padded(span, pad_before, pad_after):
+    start, size = span
+    return start - pad_before * size, start + size + pad_after * size
+
+
+def test_protected_faces_block_a_shift_that_would_cut_them():
+    # Adult padded top sits on the center-crop edge, so any downward shift
+    # would cut a face the center crop already shows fully.
+    adult = (495, 200)  # padded top = 495 - 0.6*200 = 375
+    kids = (2700, 180)
+    top = crop_start(_HEIGHT, _WINDOW, [adult, kids], FACE_PAD_TOP, FACE_PAD_BOTTOM)
+    assert top == _CENTER
+    plo, phi = _padded(adult, FACE_PAD_TOP, FACE_PAD_BOTTOM)
+    assert top <= plo
+    assert top + _WINDOW >= phi
+
+
+def test_partial_shift_stops_at_the_protected_boundary():
+    # Adult is fully inside the center crop, with a little room to slide down.
+    adult = (500, 200)  # padded top = 380
+    kids = (2700, 180)
+    top = crop_start(_HEIGHT, _WINDOW, [adult, kids], FACE_PAD_TOP, FACE_PAD_BOTTOM)
+    plo, phi = _padded(adult, FACE_PAD_TOP, FACE_PAD_BOTTOM)
+    assert top > _CENTER
+    assert top == int(plo)
+    assert top <= plo
+    assert top + _WINDOW >= phi
+    # The kids still sit below this window; the shift stopped at the adult.
+    assert top + _WINDOW < kids[0] + kids[1]
+
+
+def test_no_protected_faces_falls_back_to_the_union_logic():
+    # A single face at the bottom edge is cut by the center crop, so there is
+    # no protected face and the union placement is free to move the window.
+    spans = [(2700, 200)]
+    top = crop_start(_HEIGHT, _WINDOW, spans, FACE_PAD_TOP, FACE_PAD_BOTTOM)
+    union_top = crop_start(_HEIGHT, _WINDOW, spans, FACE_PAD_TOP, FACE_PAD_BOTTOM)
+    assert top == union_top
+    assert top > _CENTER
+    # Same fallback on the horizontal axis.
+    length = 4000
+    window = 3556
+    center = (length - window) // 2
+    left = crop_start(length, window, [(3700, 220)], FACE_PAD_SIDE, FACE_PAD_SIDE)
+    assert left > center
+
+
+def test_tiny_faces_are_ignored():
+    min_size = FACE_MIN_FRAC * _HEIGHT
+    tiny = (2700, 20)
+    assert tiny[1] < min_size
+    assert crop_start(_HEIGHT, _WINDOW, [tiny], FACE_PAD_TOP, FACE_PAD_BOTTOM, min_size) == _CENTER
+    adult = (500, 200)
+    kids_and_speck = [adult, (2700, 180), tiny]
+    with_tiny = crop_start(
+        _HEIGHT, _WINDOW, kids_and_speck, FACE_PAD_TOP, FACE_PAD_BOTTOM, min_size
+    )
+    without_tiny = crop_start(
+        _HEIGHT, _WINDOW, [adult, (2700, 180)], FACE_PAD_TOP, FACE_PAD_BOTTOM, min_size
+    )
+    assert with_tiny == without_tiny
+    kept = significant_faces([(10.0, 2700.0, 20.0, 20.0), (10.0, 500.0, 80.0, 200.0)], 4000, 3000)
+    assert kept == [(10.0, 500.0, 80.0, 200.0)]
 
 
 def test_yunet_smoke_blank_image_has_no_faces():

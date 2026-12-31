@@ -25,12 +25,13 @@ ALLOWED_FORMATS = {"JPEG", "MPO", "HEIF", "HEIC"}
 BUNDLED_FONT = Path(__file__).resolve().parent / "fonts" / "Outfit-Variable.ttf"
 BUNDLED_YUNET = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2023mar.onnx"
 # Bump when crop or other render pixels change so cached JPEGs rebuild.
-RENDER_VERSION = 1
+RENDER_VERSION = 2
 FACE_SCORE = 0.7
 FACE_DETECT_MAX = 1280
 FACE_PAD_TOP = 0.6
 FACE_PAD_BOTTOM = 0.4
 FACE_PAD_SIDE = 0.25
+FACE_MIN_FRAC = 0.03
 _face_detector_lock = threading.Lock()
 _face_detector = None
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -133,7 +134,7 @@ def cover_16x9(image: Image.Image, size: tuple[int, int] = FRAME_SIZE) -> Image.
         raise InvalidImage("image is too small")
     target = target_w / target_h
     current = width / height
-    faces = detect_faces(image)
+    faces = significant_faces(detect_faces(image), width, height)
     if abs(current - target) < 1e-6:
         cropped = image
     elif current > target:
@@ -149,26 +150,91 @@ def cover_16x9(image: Image.Image, size: tuple[int, int] = FRAME_SIZE) -> Image.
     return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
 
+def significant_faces(faces: list, width: int, height: int) -> list:
+    """Drop boxes shorter than about 3% of the image's short side."""
+    min_h = FACE_MIN_FRAC * float(min(width, height))
+    return [face for face in faces if float(face[3]) >= min_h]
+
+
 def crop_start(
     length: int,
     window: int,
     spans: list,
     pad_before: float,
     pad_after: float,
+    min_size: float = 0.0,
 ) -> int:
     """Place a 1-D crop window so faces stay inside, as close to center as possible.
 
-    `spans` are unpadded `(start, size)` boxes on this axis. Empty spans, or a
-    window that already covers the axis, keep today's center crop.
+    `spans` are unpadded `(start, size)` boxes on this axis. Faces whose padded
+    box already sits fully inside the center crop are protected: the window may
+    move toward faces the center crop cuts off, but only while every protected
+    padded box stays inside. If no face is protected, fall back to the union-box
+    placement. Empty or tiny spans keep the center crop.
     """
     length = int(length)
     window = int(window)
     if window >= length:
         return 0
     center = (length - window) // 2
-    boxes = [(float(start), float(size)) for start, size in spans if size > 0]
+    floor = max(float(min_size), 0.0)
+    boxes = [(float(start), float(size)) for start, size in spans if size > 0 and size >= floor]
     if not boxes:
         return center
+
+    def padded_box(start, size):
+        return start - pad_before * size, start + size + pad_after * size
+
+    def contained(plo, phi, origin):
+        plo = max(0.0, plo)
+        phi = min(float(length), phi)
+        return plo + 1e-6 >= origin and phi <= origin + window + 1e-6
+
+    protected = []
+    cutoff = []
+    for start, size in boxes:
+        plo, phi = padded_box(start, size)
+        if contained(plo, phi, center):
+            protected.append((start, size))
+        else:
+            cutoff.append((start, size))
+
+    if not protected:
+        return _union_crop_start(length, window, boxes, pad_before, pad_after, center)
+    if not cutoff:
+        return center
+
+    desired = float(_union_crop_start(length, window, cutoff, pad_before, pad_after, center))
+    t_lo = 0.0
+    t_hi = float(length - window)
+    for start, size in protected:
+        plo, phi = padded_box(start, size)
+        plo = max(0.0, plo)
+        phi = min(float(length), phi)
+        t_lo = max(t_lo, phi - window)
+        t_hi = min(t_hi, plo)
+    t_lo = max(0.0, t_lo)
+    t_hi = min(float(length - window), t_hi)
+    if t_lo > t_hi + 1e-6:
+        return center
+    if desired < t_lo:
+        chosen = t_lo
+    elif desired > t_hi:
+        chosen = t_hi
+    else:
+        chosen = desired
+    result = int(round(chosen))
+    result = max(0, min(length - window, result))
+    # Rounding must not push a protected padded box out of the window.
+    if result > t_hi + 1e-6:
+        result = int(t_hi)
+    if result < t_lo - 1e-6:
+        result = int(t_lo) + (0 if abs(t_lo - int(t_lo)) < 1e-6 else 1)
+    return max(0, min(length - window, result))
+
+
+def _union_crop_start(length, window, boxes, pad_before, pad_after, center) -> int:
+    """Place the window from the union of `boxes`, as close to center as possible."""
 
     def union(items):
         lo = min(start for start, _size in items)
