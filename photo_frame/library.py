@@ -18,7 +18,7 @@ from photo_frame.config import Config
 from photo_frame.errors import BadRequest, PayloadTooLarge
 from photo_frame.files import atomic_write
 from photo_frame.geocode import Geocoder
-from photo_frame.imaging import FRAME_SIZE, InvalidImage, inspect_image, render_frame
+from photo_frame.imaging import FRAME_SIZE, RENDER_VERSION, InvalidImage, inspect_image, render_frame
 from photo_frame.occasions import CAPTION_VERSION, Occasions
 
 log = logging.getLogger(__name__)
@@ -114,8 +114,8 @@ class Library:
         """Render anything new or updated, and delete renders whose original is gone.
 
         `force` re-renders every original. The original files are not modified.
-        A newer dates file, or a caption-logic version bump, also invalidates
-        the cache on a normal rescan.
+        A newer dates file, a caption-logic version bump, or a render-logic
+        version bump also invalidates the cache on a normal rescan.
         """
         with self._lock:
             self._ensure_dirs()
@@ -268,6 +268,7 @@ class Library:
             "original_size": stat.st_size,
             "dates_mtime_ns": self.occasions.mtime_ns(),
             "caption_version": CAPTION_VERSION,
+            "render_version": RENDER_VERSION,
         }
         atomic_write(self._meta_path(src.stem), json.dumps(payload).encode("utf-8"))
         return dest
@@ -302,6 +303,7 @@ class Library:
             and data.get("original_size") == stat.st_size
             and data.get("dates_mtime_ns") == self.occasions.mtime_ns()
             and data.get("caption_version") == CAPTION_VERSION
+            and data.get("render_version") == RENDER_VERSION
         )
 
     def _list_originals(self) -> list[Path]:

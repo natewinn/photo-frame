@@ -11,6 +11,7 @@ requires-python = ">=3.9"
 dependencies = [
   "pillow>=10",
   "pillow-heif>=0.16",
+  "opencv-python-headless==4.11.0.86",
 ]
 
 [project.optional-dependencies]
@@ -23,7 +24,7 @@ photo-frame = "photo_frame.__main__:main"
 include = ["photo_frame*"]
 
 [tool.setuptools.package-data]
-photo_frame = ["fonts/*"]
+photo_frame = ["fonts/*", "models/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
