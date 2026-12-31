@@ -15,6 +15,8 @@ python3 -m venv .venv
 .venv/bin/pip install .
 ```
 
+`pip install .` pulls `opencv-python-headless==4.11.0.86` (wheels for macOS arm64 and x86_64 on Python 3.9). The YuNet model is bundled at `photo_frame/models/face_detection_yunet_2023mar.onnx`; nothing extra to download.
+
 Create the token. `openssl` writes it as the current user, mode `0600`. Copy the same value to Home Assistant and into the shortcut. Do not commit the file.
 
 ```sh
@@ -68,8 +70,16 @@ From a phone on the tailnet, `https://winn-mac-mini.tail528611.ts.net:8443/healt
 After a code change:
 
 ```sh
+.venv/bin/pip install .
 launchctl bootout "gui/$(id -u)/com.winn.photo-frame"
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.winn.photo-frame.plist
+```
+
+A crop or caption change bumps a render version in the cache metadata, so the next reconcile re-renders every photo. To rebuild immediately without waiting:
+
+```sh
+curl -fsS -X POST -H "Authorization: Bearer $(cat ~/.config/photo-frame/token)" \
+  http://127.0.0.1:8787/api/rebuild
 ```
 
 Logs: `~/Library/Logs/photo-frame.log`.
@@ -85,7 +95,7 @@ curl -fsS -X POST -H "Authorization: Bearer $(cat ~/.config/photo-frame/token)" 
 
 Deleting an original removes its render on the next rescan. The TV drops it on the next Home Assistant sync.
 
-Photos are center-cropped to 16:9. A portrait shot keeps the middle and loses equal strips at the top and bottom.
+Photos are cropped to 16:9 with no added margins. YuNet looks for faces on a downscaled copy and moves the crop window so those faces stay in frame. If OpenCV or the model is missing, or no face scores at least 0.7, the crop stays centered.
 
 ## Home Assistant
 

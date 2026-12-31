@@ -23,6 +23,16 @@ MARGIN_LEFT = 100
 MARGIN_BOTTOM = 80
 ALLOWED_FORMATS = {"JPEG", "MPO", "HEIF", "HEIC"}
 BUNDLED_FONT = Path(__file__).resolve().parent / "fonts" / "Outfit-Variable.ttf"
+BUNDLED_YUNET = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2023mar.onnx"
+# Bump when crop or other render pixels change so cached JPEGs rebuild.
+RENDER_VERSION = 1
+FACE_SCORE = 0.7
+FACE_DETECT_MAX = 1280
+FACE_PAD_TOP = 0.6
+FACE_PAD_BOTTOM = 0.4
+FACE_PAD_SIDE = 0.25
+_face_detector_lock = threading.Lock()
+_face_detector = None
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _SHADOW_GAIN = [int(value * 0.8) for value in range(256)]
 _EMOJI_INK = [value * 200 // 255 for value in range(256)]
@@ -113,24 +123,172 @@ def render_frame(
 
 
 def cover_16x9(image: Image.Image, size: tuple[int, int] = FRAME_SIZE) -> Image.Image:
-    """Center-crop to the target aspect ratio and resize with Lanczos."""
+    """Crop to the target aspect ratio, keeping detected faces in frame, then resize.
+
+    Falls back to a center crop when OpenCV, the YuNet model, or faces are missing.
+    """
     target_w, target_h = size
     width, height = image.size
     if width < 1 or height < 1:
         raise InvalidImage("image is too small")
     target = target_w / target_h
     current = width / height
+    faces = detect_faces(image)
     if abs(current - target) < 1e-6:
         cropped = image
     elif current > target:
         new_w = min(width, max(1, int(round(height * target))))
-        left = max(0, (width - new_w) // 2)
+        spans = [(box[0], box[2]) for box in faces]
+        left = crop_start(width, new_w, spans, FACE_PAD_SIDE, FACE_PAD_SIDE)
         cropped = image.crop((left, 0, left + new_w, height))
     else:
         new_h = min(height, max(1, int(round(width / target))))
-        top = max(0, (height - new_h) // 2)
+        spans = [(box[1], box[3]) for box in faces]
+        top = crop_start(height, new_h, spans, FACE_PAD_TOP, FACE_PAD_BOTTOM)
         cropped = image.crop((0, top, width, top + new_h))
     return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+
+def crop_start(
+    length: int,
+    window: int,
+    spans: list,
+    pad_before: float,
+    pad_after: float,
+) -> int:
+    """Place a 1-D crop window so faces stay inside, as close to center as possible.
+
+    `spans` are unpadded `(start, size)` boxes on this axis. Empty spans, or a
+    window that already covers the axis, keep today's center crop.
+    """
+    length = int(length)
+    window = int(window)
+    if window >= length:
+        return 0
+    center = (length - window) // 2
+    boxes = [(float(start), float(size)) for start, size in spans if size > 0]
+    if not boxes:
+        return center
+
+    def union(items):
+        lo = min(start for start, _size in items)
+        hi = max(start + size for start, size in items)
+        return lo, hi
+
+    def place(lo, hi):
+        lo = max(0.0, lo)
+        hi = min(float(length), hi)
+        if hi - lo > window + 1e-6:
+            return None
+        min_start = max(0.0, hi - window)
+        max_start = min(float(length - window), lo)
+        if min_start > max_start + 1e-6:
+            return None
+        if center < min_start:
+            chosen = min_start
+        elif center > max_start:
+            chosen = max_start
+        else:
+            chosen = float(center)
+        return int(round(chosen))
+
+    ulo, uhi = union(boxes)
+    extent = uhi - ulo
+    padded = place(ulo - pad_before * extent, uhi + pad_after * extent)
+    if padded is not None:
+        return max(0, min(length - window, padded))
+    unpadded = place(ulo, uhi)
+    if unpadded is not None:
+        return max(0, min(length - window, unpadded))
+
+    ordered = sorted(boxes, key=lambda item: item[1], reverse=True)
+    kept = []
+    for box in ordered:
+        trial = kept + [box]
+        tlo, thi = union(trial)
+        if thi - tlo <= window + 1e-6:
+            kept = trial
+    if not kept:
+        flo, fhi = ordered[0][0], ordered[0][0] + ordered[0][1]
+        start = (flo + fhi) / 2.0 - window / 2.0
+        return max(0, min(length - window, int(round(start))))
+    klo, khi = union(kept)
+    placed = place(klo, khi)
+    if placed is None:
+        start = (klo + khi) / 2.0 - window / 2.0
+        return max(0, min(length - window, int(round(start))))
+    return max(0, min(length - window, placed))
+
+
+def detect_faces(image: Image.Image) -> list:
+    """Return YuNet face boxes `(x, y, w, h)` in original pixels, or []."""
+    detector = _yunet()
+    if detector is None:
+        return []
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return []
+    width, height = image.size
+    longest = max(width, height)
+    scale = 1.0 if longest <= FACE_DETECT_MAX else FACE_DETECT_MAX / float(longest)
+    small_w = max(1, int(round(width * scale)))
+    small_h = max(1, int(round(height * scale)))
+    if (small_w, small_h) == (width, height):
+        small = image
+    else:
+        small = image.resize((small_w, small_h), Image.Resampling.BILINEAR)
+    try:
+        rgb = np.asarray(small.convert("RGB"))
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        with _face_detector_lock:
+            detector.setInputSize((small_w, small_h))
+            _ok, faces = detector.detect(bgr)
+    except Exception:
+        log.warning("face detection failed; using center crop")
+        return []
+    if faces is None:
+        return []
+    sx = width / float(small_w)
+    sy = height / float(small_h)
+    boxes = []
+    for face in faces:
+        boxes.append((float(face[0]) * sx, float(face[1]) * sy, float(face[2]) * sx, float(face[3]) * sy))
+    return boxes
+
+
+def _yunet():
+    """Load the bundled YuNet detector once, or None when it cannot run."""
+    global _face_detector
+    with _face_detector_lock:
+        if _face_detector is False:
+            return None
+        if _face_detector is not None:
+            return _face_detector
+        try:
+            import cv2
+        except ImportError:
+            _face_detector = False
+            return None
+        if not BUNDLED_YUNET.is_file() or not hasattr(cv2, "FaceDetectorYN"):
+            log.warning("YuNet model or FaceDetectorYN is missing; using center crop")
+            _face_detector = False
+            return None
+        try:
+            _face_detector = cv2.FaceDetectorYN.create(
+                str(BUNDLED_YUNET),
+                "",
+                (320, 320),
+                FACE_SCORE,
+                0.3,
+                5000,
+            )
+        except Exception:
+            log.warning("could not load YuNet; using center crop")
+            _face_detector = False
+            return None
+        return _face_detector
 
 
 def draw_caption(base: Image.Image, text: str, font) -> Image.Image:

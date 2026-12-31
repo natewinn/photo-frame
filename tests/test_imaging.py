@@ -162,7 +162,7 @@ def test_emoji_image_is_none_without_the_apple_font(tmp_path, monkeypatch):
 
     monkeypatch.setattr("photo_frame.imaging.APPLE_EMOJI", tmp_path / "missing.ttc")
     assert emoji_image("🎉", 60) is None
-    bad = tmp_path / "Apple Color Emoji.ttc"
+    bad = tmp_path / "not-a-font.ttc"
     bad.write_bytes(b"not a font")
     monkeypatch.setattr("photo_frame.imaging.APPLE_EMOJI", bad)
     assert emoji_image("🎉", 60) is None

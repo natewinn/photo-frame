@@ -282,6 +282,33 @@ def test_rebuild_refreshes_captions_without_touching_originals(tmp_path):
         assert status == 200
 
 
+def test_stale_render_version_rebuilds_on_rescan(tmp_path):
+    data = jpeg_bytes(taken="2026:01:05 09:00:00")
+    with serve(tmp_path) as ctx:
+        status, raw = request(
+            "POST",
+            ctx.base + "/upload",
+            token=ctx.token,
+            data=data,
+            headers={"X-Filename": "plain.jpg"},
+        )
+        uploaded = json.loads(raw)
+        assert status == 200
+        meta_path = ctx.cache / f"{Path(uploaded['rendered']).stem}.meta.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta.pop("render_version", None)
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        status, raw = request("POST", ctx.base + "/rescan", token=ctx.token, data=b"")
+        stats = json.loads(raw)
+        assert status == 200
+        assert stats["rendered"] == 1
+        assert stats["kept"] == 0
+        rebuilt = json.loads(meta_path.read_text(encoding="utf-8"))
+        from photo_frame.imaging import RENDER_VERSION
+
+        assert rebuilt["render_version"] == RENDER_VERSION
+
+
 def test_rescan_picks_up_a_newer_dates_file(tmp_path):
     data = jpeg_bytes(taken="2026:01:05 09:00:00")
     with serve(tmp_path) as ctx:
