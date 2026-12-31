@@ -25,13 +25,14 @@ ALLOWED_FORMATS = {"JPEG", "MPO", "HEIF", "HEIC"}
 BUNDLED_FONT = Path(__file__).resolve().parent / "fonts" / "Outfit-Variable.ttf"
 BUNDLED_YUNET = Path(__file__).resolve().parent / "models" / "face_detection_yunet_2023mar.onnx"
 # Bump when crop or other render pixels change so cached JPEGs rebuild.
-RENDER_VERSION = 2
+RENDER_VERSION = 3
 FACE_SCORE = 0.7
 FACE_DETECT_MAX = 1280
-FACE_PAD_TOP = 0.6
+FACE_PAD_TOP = 1.0
 FACE_PAD_BOTTOM = 0.4
 FACE_PAD_SIDE = 0.25
 FACE_MIN_FRAC = 0.03
+CROP_SCAN_STEP = 4
 _face_detector_lock = threading.Lock()
 _face_detector = None
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -164,13 +165,12 @@ def crop_start(
     pad_after: float,
     min_size: float = 0.0,
 ) -> int:
-    """Place a 1-D crop window so faces stay inside, as close to center as possible.
+    """Place a 1-D crop window by a minimax over how much of each face is cut.
 
     `spans` are unpadded `(start, size)` boxes on this axis. Faces whose padded
-    box already sits fully inside the center crop are protected: the window may
-    move toward faces the center crop cuts off, but only while every protected
-    padded box stays inside. If no face is protected, fall back to the union-box
-    placement. Empty or tiny spans keep the center crop.
+    box already sits fully inside the center crop are protected, and the scan
+    stays inside the offsets that keep those padded boxes in the window. Empty
+    or tiny spans keep the center crop.
     """
     length = int(length)
     window = int(window)
@@ -190,100 +190,50 @@ def crop_start(
         phi = min(float(length), phi)
         return plo + 1e-6 >= origin and phi <= origin + window + 1e-6
 
-    protected = []
-    cutoff = []
-    for start, size in boxes:
-        plo, phi = padded_box(start, size)
-        if contained(plo, phi, center):
-            protected.append((start, size))
-        else:
-            cutoff.append((start, size))
-
-    if not protected:
-        return _union_crop_start(length, window, boxes, pad_before, pad_after, center)
-    if not cutoff:
-        return center
-
-    desired = float(_union_crop_start(length, window, cutoff, pad_before, pad_after, center))
     t_lo = 0.0
     t_hi = float(length - window)
-    for start, size in protected:
+    for start, size in boxes:
         plo, phi = padded_box(start, size)
-        plo = max(0.0, plo)
-        phi = min(float(length), phi)
-        t_lo = max(t_lo, phi - window)
-        t_hi = min(t_hi, plo)
+        if not contained(plo, phi, center):
+            continue
+        t_lo = max(t_lo, min(float(length), phi) - window)
+        t_hi = min(t_hi, max(0.0, plo))
     t_lo = max(0.0, t_lo)
     t_hi = min(float(length - window), t_hi)
     if t_lo > t_hi + 1e-6:
         return center
-    if desired < t_lo:
-        chosen = t_lo
-    elif desired > t_hi:
-        chosen = t_hi
-    else:
-        chosen = desired
-    result = int(round(chosen))
-    result = max(0, min(length - window, result))
-    # Rounding must not push a protected padded box out of the window.
-    if result > t_hi + 1e-6:
-        result = int(t_hi)
-    if result < t_lo - 1e-6:
-        result = int(t_lo) + (0 if abs(t_lo - int(t_lo)) < 1e-6 else 1)
-    return max(0, min(length - window, result))
 
+    lo = int(t_lo) if abs(t_lo - round(t_lo)) < 1e-6 else int(t_lo) + 1
+    hi = int(t_hi)
+    lo = max(0, lo)
+    hi = min(length - window, hi)
+    if lo > hi:
+        return center
 
-def _union_crop_start(length, window, boxes, pad_before, pad_after, center) -> int:
-    """Place the window from the union of `boxes`, as close to center as possible."""
+    candidates = set(range(lo, hi + 1, CROP_SCAN_STEP))
+    candidates.add(lo)
+    candidates.add(hi)
+    if lo <= center <= hi:
+        candidates.add(center)
 
-    def union(items):
-        lo = min(start for start, _size in items)
-        hi = max(start + size for start, size in items)
-        return lo, hi
+    def cut_fraction(start, size, origin):
+        visible = min(start + size, origin + window) - max(start, float(origin))
+        if visible <= 0:
+            return 1.0
+        return max(0.0, 1.0 - visible / size)
 
-    def place(lo, hi):
-        lo = max(0.0, lo)
-        hi = min(float(length), hi)
-        if hi - lo > window + 1e-6:
-            return None
-        min_start = max(0.0, hi - window)
-        max_start = min(float(length - window), lo)
-        if min_start > max_start + 1e-6:
-            return None
-        if center < min_start:
-            chosen = min_start
-        elif center > max_start:
-            chosen = max_start
-        else:
-            chosen = float(center)
-        return int(round(chosen))
-
-    ulo, uhi = union(boxes)
-    extent = uhi - ulo
-    padded = place(ulo - pad_before * extent, uhi + pad_after * extent)
-    if padded is not None:
-        return max(0, min(length - window, padded))
-    unpadded = place(ulo, uhi)
-    if unpadded is not None:
-        return max(0, min(length - window, unpadded))
-
-    ordered = sorted(boxes, key=lambda item: item[1], reverse=True)
-    kept = []
-    for box in ordered:
-        trial = kept + [box]
-        tlo, thi = union(trial)
-        if thi - tlo <= window + 1e-6:
-            kept = trial
-    if not kept:
-        flo, fhi = ordered[0][0], ordered[0][0] + ordered[0][1]
-        start = (flo + fhi) / 2.0 - window / 2.0
-        return max(0, min(length - window, int(round(start))))
-    klo, khi = union(kept)
-    placed = place(klo, khi)
-    if placed is None:
-        start = (klo + khi) / 2.0 - window / 2.0
-        return max(0, min(length - window, int(round(start))))
-    return max(0, min(length - window, placed))
+    best = None
+    for origin in candidates:
+        worst = max(cut_fraction(start, size, origin) for start, size in boxes)
+        padded_in = 0
+        for start, size in boxes:
+            plo, phi = padded_box(start, size)
+            if contained(plo, phi, origin):
+                padded_in += 1
+        key = (worst, -padded_in, abs(origin - center), origin)
+        if best is None or key < best[0]:
+            best = (key, origin)
+    return best[1]
 
 
 def detect_faces(image: Image.Image) -> list:

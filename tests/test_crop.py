@@ -135,7 +135,7 @@ def _padded(span, pad_before, pad_after):
 def test_protected_faces_block_a_shift_that_would_cut_them():
     # Adult padded top sits on the center-crop edge, so any downward shift
     # would cut a face the center crop already shows fully.
-    adult = (495, 200)  # padded top = 495 - 0.6*200 = 375
+    adult = (575, 200)  # padded top = 575 - 1.0*200 = 375
     kids = (2700, 180)
     top = crop_start(_HEIGHT, _WINDOW, [adult, kids], FACE_PAD_TOP, FACE_PAD_BOTTOM)
     assert top == _CENTER
@@ -145,28 +145,26 @@ def test_protected_faces_block_a_shift_that_would_cut_them():
 
 
 def test_partial_shift_stops_at_the_protected_boundary():
-    # Adult is fully inside the center crop, with a little room to slide down.
-    adult = (500, 200)  # padded top = 380
-    kids = (2700, 180)
-    top = crop_start(_HEIGHT, _WINDOW, [adult, kids], FACE_PAD_TOP, FACE_PAD_BOTTOM)
+    # The lower face is partly cut by the center crop. Sliding down recovers it,
+    # but only until the protected adult's padded top reaches the window edge.
+    adult = (700, 200)  # padded top = 500
+    child = (2500, 200)  # bottom = 2700, center window ends at 2625
+    top = crop_start(_HEIGHT, _WINDOW, [adult, child], FACE_PAD_TOP, FACE_PAD_BOTTOM)
     plo, phi = _padded(adult, FACE_PAD_TOP, FACE_PAD_BOTTOM)
     assert top > _CENTER
-    assert top == int(plo)
     assert top <= plo
     assert top + _WINDOW >= phi
-    # The kids still sit below this window; the shift stopped at the adult.
-    assert top + _WINDOW < kids[0] + kids[1]
+    assert top + _WINDOW >= child[0] + child[1]
 
 
-def test_no_protected_faces_falls_back_to_the_union_logic():
+def test_no_protected_faces_still_moves_toward_a_cut_off_face():
     # A single face at the bottom edge is cut by the center crop, so there is
-    # no protected face and the union placement is free to move the window.
+    # no protected face and the scan is free to move the window.
     spans = [(2700, 200)]
     top = crop_start(_HEIGHT, _WINDOW, spans, FACE_PAD_TOP, FACE_PAD_BOTTOM)
-    union_top = crop_start(_HEIGHT, _WINDOW, spans, FACE_PAD_TOP, FACE_PAD_BOTTOM)
-    assert top == union_top
     assert top > _CENTER
-    # Same fallback on the horizontal axis.
+    assert top + _WINDOW >= 2900
+    # Same rule on the horizontal axis.
     length = 4000
     window = 3556
     center = (length - window) // 2
@@ -190,6 +188,115 @@ def test_tiny_faces_are_ignored():
     assert with_tiny == without_tiny
     kept = significant_faces([(10.0, 2700.0, 20.0, 20.0), (10.0, 500.0, 80.0, 200.0)], 4000, 3000)
     assert kept == [(10.0, 500.0, 80.0, 200.0)]
+
+
+def _vertical_spans(faces):
+    return [(face[1], face[3]) for face in faces]
+
+
+def _cut_fraction(start, size, origin, window):
+    visible = min(start + size, origin + window) - max(start, origin)
+    if visible <= 0:
+        return 1.0
+    return max(0.0, 1.0 - visible / size)
+
+
+def _choose(length, window, faces):
+    return crop_start(length, window, _vertical_spans(faces), FACE_PAD_TOP, FACE_PAD_BOTTOM)
+
+
+def test_jiu_jitsu_keeps_the_standing_adult_head_room():
+    faces = [
+        [3057.8, 2433.0, 286.3, 487.5],
+        [850.4, 1610.9, 154.7, 198.9],
+        [377.2, 1655.9, 156.6, 200.4],
+        [2085.7, 916.7, 194.2, 221.8],
+        [3558.7, 2322.4, 222.0, 288.7],
+    ]
+    top = _choose(3024, 2268, faces)
+    assert 378 <= top <= 695
+
+
+def test_selfie_compromises_between_the_top_and_bottom_faces():
+    faces = [
+        [1352.7, 1671.0, 725.4, 975.5],
+        [232.1, 190.3, 695.9, 1199.7],
+        [2210.0, 768.2, 447.7, 540.8],
+    ]
+    top = _choose(3024, 2039, faces)
+    assert 400 <= top <= 440
+    for face in faces:
+        assert _cut_fraction(face[1], face[3], top, 2039) <= 0.20
+
+
+def test_st_thomas_a_keeps_every_unpadded_face():
+    faces = [
+        [2418.9, 1677.0, 825.9, 1051.0],
+        [1509.5, 2185.3, 582.3, 707.3],
+        [4099.4, 2405.3, 898.0, 1072.1],
+    ]
+    top = _choose(4284, 3213, faces)
+    assert top >= 264.4
+    assert top <= 1677.0
+    assert top + 3213 >= 3477.4
+
+
+def test_st_thomas_b_keeps_every_padded_face():
+    faces = [
+        [1813.1, 2639.7, 149.1, 182.3],
+        [2262.6, 2429.2, 153.9, 186.9],
+        [2142.4, 2889.4, 170.4, 218.9],
+        [2009.0, 2528.0, 146.8, 169.3],
+    ]
+    top = _choose(4032, 1701, faces)
+    for face in faces:
+        plo, phi = _padded((face[1], face[3]), FACE_PAD_TOP, FACE_PAD_BOTTOM)
+        assert top <= plo
+        assert top + 1701 >= phi
+
+
+def test_south_abaco_keeps_head_room_on_the_top_face():
+    faces = [
+        [2660.3, 1651.6, 233.9, 284.7],
+        [1718.8, 2206.0, 187.5, 231.9],
+    ]
+    top = _choose(5712, 2410, faces)
+    assert top <= 1366.9
+    for face in faces:
+        assert top <= face[1]
+        assert top + 2410 >= face[1] + face[3]
+
+
+def test_plano_is_no_worse_than_the_center_crop():
+    faces = [
+        [3356.8, 1754.5, 1064.0, 1540.5],
+        [1837.2, 637.0, 1065.5, 1555.2],
+        [125.2, 1761.2, 189.0, 249.7],
+    ]
+    window = 3213
+    center = 535
+    top = _choose(4284, window, faces)
+    full_center = 0
+    full_chosen = 0
+    for face in faces:
+        center_cut = _cut_fraction(face[1], face[3], center, window)
+        chosen_cut = _cut_fraction(face[1], face[3], top, window)
+        assert chosen_cut <= center_cut + 1e-6
+        full_center += center_cut <= 1e-6
+        full_chosen += chosen_cut <= 1e-6
+    assert full_chosen >= full_center
+
+
+def test_october_keeps_every_unpadded_face():
+    faces = [
+        [1186.2, 378.7, 611.1, 787.9],
+        [3656.7, 1040.6, 440.9, 565.6],
+        [4279.5, 844.4, 580.7, 898.7],
+    ]
+    top = _choose(4284, 3213, faces)
+    for face in faces:
+        assert top <= face[1]
+        assert top + 3213 >= face[1] + face[3]
 
 
 def test_yunet_smoke_blank_image_has_no_faces():

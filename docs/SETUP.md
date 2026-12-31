@@ -95,7 +95,7 @@ curl -fsS -X POST -H "Authorization: Bearer $(cat ~/.config/photo-frame/token)" 
 
 Deleting an original removes its render on the next rescan. The TV drops it on the next Home Assistant sync.
 
-Photos are cropped to 16:9 with no added margins. YuNet looks for faces on a downscaled copy and moves the crop window toward faces the center crop would cut off, without cutting a face the center crop already shows fully. Faces shorter than about 3% of the short side are ignored. If OpenCV or the model is missing, or no face scores at least 0.7, the crop stays centered.
+Photos are cropped to 16:9 with no added margins. YuNet looks for faces on a downscaled copy and picks the crop that cuts the least of the worst-hit face, without giving up head room on a face the center crop already shows fully. Faces shorter than about 3% of the short side are ignored. If OpenCV or the model is missing, or no face scores at least 0.7, the crop stays centered.
 
 ## Home Assistant
 
